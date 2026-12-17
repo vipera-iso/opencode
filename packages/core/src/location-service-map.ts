@@ -2,6 +2,7 @@ import { Context, Effect, Exit, Layer, Option, Scope } from "effect"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Node } from "@opencode/util/effect/app-node"
 import { AbsolutePath } from "@opencode/schema/schema"
+import { FSUtil } from "@opencode/util/fs-util"
 import path from "path"
 import { Location } from "./location.js"
 import type { Instance } from "./instance.js"
@@ -69,8 +70,27 @@ export function canonical(ref: Location.Ref) {
   const flavor = process.platform === "win32" && !ref.directory.startsWith("/") ? path.win32 : path.posix
   const normalized = flavor.normalize(ref.directory)
   const trailing = normalized.endsWith(flavor.sep) && normalized.length > flavor.parse(normalized).root.length
+  let directory = trailing ? normalized.slice(0, -1) : normalized
+  // A local directory can be spelled through a symlink or by its real path; keying by spelling splits
+  // one directory into sibling location graphs, so a runtime MCP toggle in one spelling never reaches
+  // a session started at the other (#70885). Workspace placements can name remote paths, so only
+  // purely lexical normalization applies to them; a POSIX-style path on a Windows host that is not a
+  // Windows drive spelling is likewise left alone.
+  const local =
+    ref.workspaceID === undefined &&
+    flavor.isAbsolute(directory) &&
+    !(process.platform === "win32" && flavor === path.posix && FSUtil.windowsPath(directory) === directory)
+  if (local) {
+    try {
+      const resolved = FSUtil.resolve(directory)
+      const root = path.parse(resolved).root
+      directory = resolved.endsWith(path.sep) && resolved.length > root.length ? resolved.slice(0, -1) : resolved
+    } catch {
+      // Unresolvable spellings (a dangling symlink, a loop) keep their lexical form.
+    }
+  }
   return Location.Ref.make({
-    directory: AbsolutePath.make(trailing ? normalized.slice(0, -1) : normalized),
+    directory: AbsolutePath.make(directory),
     workspaceID: ref.workspaceID,
   })
 }

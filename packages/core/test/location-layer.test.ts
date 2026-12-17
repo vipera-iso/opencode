@@ -466,6 +466,38 @@ describe("LocationServiceMap", () => {
     ),
   )
 
+  it.live("canonicalizes a symlinked directory to the same location as its real path", () =>
+    tmpdirScoped().pipe(
+      Effect.flatMap((dir) =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            const locations = yield* LocationServiceMap.Service
+            const real = path.join(dir.path, "real")
+            const link = path.join(dir.path, "link")
+            yield* Effect.promise(() => fs.mkdir(real))
+            yield* Effect.promise(() => fs.symlink(real, link, process.platform === "win32" ? "junction" : undefined))
+            const realRef = Location.Ref.make({ directory: AbsolutePath.make(real) })
+            const linkRef = Location.Ref.make({ directory: AbsolutePath.make(link) })
+            expect(LocationServiceMap.canonical(linkRef).directory).toBe(AbsolutePath.make(real))
+            expect(LocationServiceMap.canonical(linkRef)).toEqual(LocationServiceMap.canonical(realRef))
+            // A workspace ref keeps its spelling: its directory may be remote.
+            const workspaceRef = Location.Ref.make({
+              directory: AbsolutePath.make(link),
+              workspaceID: Workspace.ID.make("wrk_symlink"),
+            })
+            expect(LocationServiceMap.canonical(workspaceRef).directory).toBe(AbsolutePath.make(link))
+
+            const byReal = yield* locations.contextEffect(realRef)
+            expect(yield* locations.contextEffect(linkRef)).toBe(byReal)
+            expect(yield* locations.keys).toHaveLength(1)
+            yield* locations.invalidate(linkRef)
+            expect(yield* locations.has(realRef)).toBe(false)
+          }),
+        ),
+      ),
+    ),
+  )
+
   it.live("isolates provider state by location", () =>
     Effect.acquireRelease(
       Effect.promise(() => Promise.all([tmpdir(), tmpdir()])),
